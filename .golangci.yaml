@@ -1,0 +1,44 @@
+version: "2"
+
+run:
+  timeout: 3m
+
+linters:
+  settings:
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true
+
+    wrapcheck:
+      ignoreSigs:
+        - .Errorf(
+        - errors.New(
+        - errors.Unwrap(
+        - errors.Join(
+
+    gosec:
+      excludes:
+        - G204
+
+issues:
+  exclude-use-default: false
+  
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - errcheck
+        - wrapcheck
+        - gosec
+
+formatters:
+  enable:
+    - gofumpt
