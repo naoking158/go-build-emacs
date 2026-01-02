@@ -26,6 +26,9 @@ func TestBuilder_DownloadFile(t *testing.T) {
 			is.Failf("unexpected error", "failed to write response: %v", err)
 		}
 	}))
+	mux.Handle("/already-exists-file", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -35,11 +38,10 @@ func TestBuilder_DownloadFile(t *testing.T) {
 	t.Run("valid url", func(t *testing.T) {
 		fileURL, err := url.JoinPath(server.URL, "test")
 		is.NoError(err)
+		destPath, err := builder.DownloadFile(fileURL, workDir)
+		is.NoError(err)
 
 		filePath := path.Join(workDir, "test")
-		destPath, err := builder.DownloadFile(fileURL, workDir)
-
-		is.NoError(err)
 		is.Equal(filePath, destPath)
 
 		content, err := os.ReadFile(destPath)
@@ -53,6 +55,32 @@ func TestBuilder_DownloadFile(t *testing.T) {
 
 		_, err = builder.DownloadFile(fileURL, workDir)
 		is.Contains(err.Error(), "404")
+	})
+
+	t.Run("no download if the file already exists", func(t *testing.T) {
+		existFileContent := "This file already exists."
+		fileName := "already-exists-file"
+		filePath := path.Join(workDir, fileName)
+
+		out, err := os.Create(filePath)
+		if err != nil {
+			is.Failf("unexpected error", "failed to create file: %v", err)
+		}
+		if _, err := io.WriteString(out, existFileContent); err != nil {
+			is.Failf("unexpected error", "failed to write to file: %v", err)
+		}
+		_ = out.Close()
+
+		fileURL, err := url.JoinPath(server.URL, fileName)
+		is.NoError(err)
+
+		destPath, err := builder.DownloadFile(fileURL, workDir)
+		is.NoError(err)
+		is.Equal(filePath, destPath)
+
+		content, err := os.ReadFile(destPath)
+		is.NoError(err)
+		is.Equal(existFileContent, string(content))
 	})
 }
 

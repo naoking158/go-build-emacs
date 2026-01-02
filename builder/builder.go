@@ -58,6 +58,10 @@ func DownloadFile(fromURL string, to string) (filePath string, err error) {
 		return "", errors.Wrapf(err, "failed to create directory %s", to)
 	}
 
+	if _, err := os.Stat(destPath); !errors.Is(err, os.ErrNotExist) {
+		return destPath, nil
+	}
+
 	out, err := os.Create(destPath)
 	if err != nil {
 		return "", errors.Wrapf(err, "failed to create file %s", to)
