@@ -1,21 +1,44 @@
 package builder
 
-import "path"
+import (
+	"io"
+	"net/http"
+	"os"
+	"path"
 
-type Config struct {
-	rootDir string
-	version string
+	"github.com/cockroachdb/errors"
+)
+
+type MajorVersion string
+
+const (
+	V31 MajorVersion = "31"
+	V30 MajorVersion = "30"
+	V29 MajorVersion = "29"
+)
+
+// TODO: fill in actual patch URLs
+var majorVersionToPatchURLs = map[MajorVersion][]string{
+	V31: {
+		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/round-undecorated-frame.patch",
+		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/system-appearance.patch",
+	},
 }
 
-func NewConfig(rootDir string, version string) Config {
+type Config struct {
+	rootDir      string
+	majorVersion MajorVersion
+}
+
+func NewConfig(rootDir string, version MajorVersion) Config {
 	return Config{
-		rootDir: rootDir,
-		version: version,
+		rootDir:      rootDir,
+		majorVersion: version,
 	}
 }
 
 func (c Config) WorkDir() string {
-	return path.Join(c.rootDir, c.version)
+	return path.Join(c.rootDir, string(c.majorVersion))
 }
 
 type Builder struct {
@@ -28,8 +51,53 @@ func NewBuilder(cfg Config) Builder {
 	}
 }
 
-func (b Builder) DownloadPatches() string {
-	return path.Join(b.cfg.WorkDir(), "patches")
+func DownloadFile(fromURL string, to string) (filePath string, err error) {
+	fileName := path.Base(fromURL)
+	destPath := path.Join(to, fileName)
+	if err := os.MkdirAll(to, os.ModePerm); err != nil {
+		return "", errors.Wrapf(err, "failed to create directory %s", to)
+	}
+
+	out, err := os.Create(destPath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create file %s", to)
+	}
+	defer func() {
+		innerError := out.Close()
+		if innerError != nil {
+			err = innerError
+		}
+	}()
+
+	resp, err := http.Get(fromURL)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to download patch from %s", fromURL)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.Newf("failed to download file from %s: status code %d", fromURL, resp.StatusCode)
+	}
+
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		return "", errors.Wrapf(err, "failed to write to file %s", destPath)
+	}
+
+	return destPath, nil
+}
+
+func (b Builder) DownloadPatches() (string, error) {
+	urls, ok := majorVersionToPatchURLs[b.cfg.majorVersion]
+	if !ok {
+		return "", errors.Newf("unsupported major version: %v", b.cfg.majorVersion)
+	}
+
+	patchDir := path.Join(b.cfg.WorkDir(), "patches")
+	for _, url := range urls {
+		_, _ = DownloadFile(url, patchDir)
+	}
+
+	return patchDir, nil
 }
 
 func (b Builder) Run() error {

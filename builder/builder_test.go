@@ -1,7 +1,12 @@
 package builder_test
 
 import (
+	"io"
 	"naoking158/go-build-emacs/builder"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"path"
 	"testing"
 
@@ -9,14 +14,59 @@ import (
 )
 
 func TestBuilder_DownloadFile(t *testing.T) {
+	is := assert.New(t)
+
+	fileContent := "this is file content"
+	workDir := t.TempDir()
+
+	mux := http.NewServeMux()
+	mux.Handle("/test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.WriteString(w, fileContent)
+		if err != nil {
+			is.Failf("unexpected error", "failed to write response: %v", err)
+		}
+	}))
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	t.Run("valid url", func(t *testing.T) {
+		fileURL, err := url.JoinPath(server.URL, "test")
+		is.NoError(err)
+
+		filePath := path.Join(workDir, "test")
+		destPath, err := builder.DownloadFile(fileURL, workDir)
+
+		is.NoError(err)
+		is.Equal(filePath, destPath)
+
+		content, err := os.ReadFile(destPath)
+		is.NoError(err)
+		is.Equal(fileContent, string(content))
+	})
+
+	t.Run("invalid: not found", func(t *testing.T) {
+		fileURL, err := url.JoinPath(server.URL, "not-found")
+		is.NoError(err)
+
+		_, err = builder.DownloadFile(fileURL, workDir)
+		is.Contains(err.Error(), "404")
+	})
+}
+
+func TestBuilder_DownloadPatches(t *testing.T) {
+	is := assert.New(t)
+
 	rootDir := "/tmp"
-	version := "30"
+	version := builder.V31
 	cfg := builder.NewConfig(rootDir, version)
 	builder := builder.NewBuilder(cfg)
 
-	patchDir := builder.DownloadPatches()
+	patchDir, err := builder.DownloadPatches()
+	is.NoError(err)
 
-	is := assert.New(t)
-	expected := path.Join(rootDir, version, "patches")
+	expected := path.Join(rootDir, string(version), "patches")
 	is.Equal(expected, patchDir)
 }
