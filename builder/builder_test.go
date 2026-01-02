@@ -1,15 +1,20 @@
 package builder_test
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"io"
+	"io/fs"
 	"naoking158/go-build-emacs/builder"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"testing"
 
+	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -32,11 +37,11 @@ func TestBuilder_DownloadFile(t *testing.T) {
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	server := httptest.NewServer(mux)
-	defer server.Close()
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
 
 	t.Run("valid url", func(t *testing.T) {
-		fileURL, err := url.JoinPath(server.URL, "test")
+		fileURL, err := url.JoinPath(ts.URL, "test")
 		is.NoError(err)
 		destPath, err := builder.DownloadFile(fileURL, workDir)
 		is.NoError(err)
@@ -50,7 +55,7 @@ func TestBuilder_DownloadFile(t *testing.T) {
 	})
 
 	t.Run("invalid: not found", func(t *testing.T) {
-		fileURL, err := url.JoinPath(server.URL, "not-found")
+		fileURL, err := url.JoinPath(ts.URL, "not-found")
 		is.NoError(err)
 
 		_, err = builder.DownloadFile(fileURL, workDir)
@@ -71,7 +76,7 @@ func TestBuilder_DownloadFile(t *testing.T) {
 		}
 		_ = out.Close()
 
-		fileURL, err := url.JoinPath(server.URL, fileName)
+		fileURL, err := url.JoinPath(ts.URL, fileName)
 		is.NoError(err)
 
 		destPath, err := builder.DownloadFile(fileURL, workDir)
@@ -97,4 +102,155 @@ func TestBuilder_DownloadPatches(t *testing.T) {
 
 	expected := path.Join(rootDir, string(version), "patches")
 	is.Equal(expected, patchDir)
+}
+
+// func TestBuilder_ExtractTarball(t *testing.T) {
+// 	is := assert.New(t)
+
+// 	// parent
+// 	// |- child1.txt
+// 	// `- child2
+// 	//    `- child2.txt
+
+// 	workDir := t.TempDir()
+
+// }
+
+// func TestBuilder_DownloadEmacsTarball(t *testing.T) {
+// 	is := assert.New(t)
+
+// 	workDir := t.TempDir()
+// 	content := "This is test file."
+
+// 	mux := http.NewServeMux()
+// 	mux.Handle("/test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// 		if _, err := w.Write([]byte(content)); err != nil {
+// 			is.FailNow("unexpected error", "failed to write response: %v", err)
+// 		}
+// 	}))
+// 	ts := httptest.NewServer(mux)
+// 	defer ts.Close()
+// }
+
+func createTestFiles(workDir string) (string, error) {
+	// dir
+	// |- AAA
+	// |    |- aaa.txt
+	// |    `- BBB
+	// |        `- bbb.txt
+	// `- CCC
+	//    `- ccc.txt
+	type testFile struct {
+		dir     string
+		name    string
+		content string
+	}
+
+	testFilePath := path.Join(workDir, "dir")
+	A := path.Join(testFilePath, "AAA")
+	B := path.Join(A, "BBB")
+	C := path.Join(testFilePath, "CCC")
+
+	testFiles := []testFile{
+		{
+			dir:     A,
+			name:    "aaa.txt",
+			content: "aaa",
+		},
+		{
+			dir:     B,
+			name:    "bbb.txt",
+			content: "bbb",
+		},
+		{
+			dir:     C,
+			name:    "ccc.txt",
+			content: "ccc",
+		},
+	}
+
+	for _, f := range testFiles {
+		if err := os.MkdirAll(f.dir, os.ModePerm); err != nil {
+			return "", errors.Wrapf(err, "failed to create directory %s", f.dir)
+		}
+
+		out, err := os.Create(path.Join(f.dir, f.name))
+		if err != nil {
+			return "", errors.Wrapf(err, "failed to create file %s", path.Join(f.dir, f.name))
+		}
+		if _, err := io.WriteString(out, f.content); err != nil {
+			return "", errors.Wrapf(err, "failed to write to file %s", path.Join(f.dir, f.name))
+		}
+		_ = out.Close()
+	}
+
+	return testFilePath, nil
+}
+
+func helperToPrepareTarball(workDir string) (string, error) {
+	testFilePath, err := createTestFiles(workDir)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create test files")
+	}
+
+	tarFilePath := path.Join(workDir, "dir.tar.gz")
+
+	dist, err := os.Create(tarFilePath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create tarball file %s", tarFilePath)
+	}
+	defer func() { _ = dist.Close() }()
+
+	gz := gzip.NewWriter(dist)
+	defer func() { _ = gz.Close() }()
+
+	tw := tar.NewWriter(gz)
+	defer func() { _ = tw.Close() }()
+
+	walkErr := filepath.Walk(testFilePath, func(path string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return errors.Wrapf(err, "failed to access path %s", path)
+		}
+
+		if info.IsDir() {
+			return nil
+		}
+
+		if err := tw.WriteHeader(&tar.Header{
+			Name:    path,
+			Mode:    int64(info.Mode()),
+			ModTime: info.ModTime(),
+			Size:    info.Size(),
+		}); err != nil {
+			return errors.Wrapf(err, "failed to write header to %s", path)
+		}
+
+		f, err := os.Open(path)
+		if err != nil {
+			return errors.Wrapf(err, "failed to open %s", path)
+		}
+		defer func() { _ = f.Close() }()
+
+		if _, err := io.Copy(tw, f); err != nil {
+			return errors.Wrapf(err, "failed to copy content to %s", path)
+		}
+
+		return nil
+	})
+	if walkErr != nil {
+		return "", errors.Wrapf(walkErr, "failed to walk through directory %s", workDir)
+	}
+
+	return tarFilePath, nil
+}
+
+func TestHelperToPrepareTarball(t *testing.T) {
+	is := assert.New(t)
+
+	workDir := t.TempDir()
+	tarFilePath, err := helperToPrepareTarball(workDir)
+	is.NoError(err)
+
+	_, err = os.Stat(tarFilePath)
+	is.NoError(err)
 }

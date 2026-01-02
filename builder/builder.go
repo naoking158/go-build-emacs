@@ -42,12 +42,19 @@ func (c Config) WorkDir() string {
 }
 
 type Builder struct {
-	cfg Config
+	cfg       Config
+	patchURLs []string
 }
 
 func NewBuilder(cfg Config) Builder {
+	patchURLs, ok := majorVersionToPatchURLs[cfg.majorVersion]
+	if !ok {
+		panic("unsupported major version: " + string(cfg.majorVersion))
+	}
+
 	return Builder{
-		cfg: cfg,
+		cfg:       cfg,
+		patchURLs: patchURLs,
 	}
 }
 
@@ -91,13 +98,8 @@ func DownloadFile(fromURL string, to string) (filePath string, err error) {
 }
 
 func (b Builder) DownloadPatches() (string, error) {
-	urls, ok := majorVersionToPatchURLs[b.cfg.majorVersion]
-	if !ok {
-		return "", errors.Newf("unsupported major version: %v", b.cfg.majorVersion)
-	}
-
 	patchDir := path.Join(b.cfg.WorkDir(), "patches")
-	for _, url := range urls {
+	for _, url := range b.patchURLs {
 		_, _ = DownloadFile(url, patchDir)
 	}
 
