@@ -1,10 +1,13 @@
 package builder
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"io"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/cockroachdb/errors"
 )
@@ -58,6 +61,19 @@ func NewBuilder(cfg Config) Builder {
 	}
 }
 
+func (b Builder) DownloadPatches() (string, error) {
+	patchDir := path.Join(b.cfg.WorkDir(), "patches")
+	for _, url := range b.patchURLs {
+		_, _ = DownloadFile(url, patchDir)
+	}
+
+	return patchDir, nil
+}
+
+func (b Builder) Run() error {
+	return nil
+}
+
 func DownloadFile(fromURL string, to string) (filePath string, err error) {
 	fileName := path.Base(fromURL)
 	destPath := path.Join(to, fileName)
@@ -97,15 +113,60 @@ func DownloadFile(fromURL string, to string) (filePath string, err error) {
 	return destPath, nil
 }
 
-func (b Builder) DownloadPatches() (string, error) {
-	patchDir := path.Join(b.cfg.WorkDir(), "patches")
-	for _, url := range b.patchURLs {
-		_, _ = DownloadFile(url, patchDir)
+func ExtractTarball(tarballPath string, to string) (string, error) {
+	f, err := os.Open(tarballPath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to open tarball %s", tarballPath)
+	}
+	defer func() { _ = f.Close() }()
+
+	gzipReader, err := gzip.NewReader(f)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create gzip reader for %s", tarballPath)
+	}
+	defer func() { _ = gzipReader.Close() }()
+
+	tarReader := tar.NewReader(gzipReader)
+	for {
+		header, err := tarReader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", errors.Wrapf(err, "failed to read tarball %s", tarballPath)
+		}
+		if header.Name == "" {
+			continue
+		}
+
+		path := path.Join(to, header.Name)
+		info := header.FileInfo()
+
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(path, info.Mode()); err != nil {
+				return "", errors.Wrapf(err, "failed to create directory %s", path)
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(path), info.Mode()|os.ModeDir|0o100); err != nil {
+				return "", errors.Wrapf(err, "failed to create directory for file %s", path)
+			}
+			if err := func() error {
+				out, err := os.Create(path)
+				if err != nil {
+					return errors.Wrapf(err, "failed to create file %s", path)
+				}
+				defer func() { _ = out.Close() }()
+
+				if _, err := io.Copy(out, tarReader); err != nil {
+					return errors.Wrapf(err, "failed to write to file %s", path)
+				}
+				return nil
+			}(); err != nil {
+				return "", errors.WithStack(err)
+			}
+		}
 	}
 
-	return patchDir, nil
-}
-
-func (b Builder) Run() error {
-	return nil
+	return to, nil
 }

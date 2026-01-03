@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cockroachdb/errors"
@@ -104,17 +105,23 @@ func TestBuilder_DownloadPatches(t *testing.T) {
 	is.Equal(expected, patchDir)
 }
 
-// func TestBuilder_ExtractTarball(t *testing.T) {
-// 	is := assert.New(t)
+func TestBuilder_ExtractTarball(t *testing.T) {
+	is := assert.New(t)
 
-// 	// parent
-// 	// |- child1.txt
-// 	// `- child2
-// 	//    `- child2.txt
+	workDir := t.TempDir()
+	tarballPath, err := helperToPrepareTarball(workDir)
+	is.NoError(err)
 
-// 	workDir := t.TempDir()
+	targetPath := path.Join(workDir, "extracted")
+	to, err := builder.ExtractTarball(tarballPath, targetPath)
+	is.NoError(err)
+	is.Equal(targetPath, to)
 
-// }
+	// Verify extracted files
+	ok, err := verifyTestFiles(targetPath)
+	is.NoError(err)
+	is.True(ok)
+}
 
 // func TestBuilder_DownloadEmacsTarball(t *testing.T) {
 // 	is := assert.New(t)
@@ -200,7 +207,7 @@ func verifyTestFiles(workDir string) (bool, error) {
 	for _, ef := range expectedFiles {
 		filePath := path.Join(workDir, ef.relativePath)
 		if _, err := os.Stat(filePath); err != nil {
-			return false, errors.Wrap(err, "file does not exist")
+			return false, errors.Wrapf(err, "file %s does not exist", filePath)
 		}
 
 		if err := func() error {
@@ -269,8 +276,13 @@ func helperToPrepareTarball(workDir string) (string, error) {
 			return nil
 		}
 
+		relativePath, ok := strings.CutPrefix(path, workDir)
+		if !ok {
+			return errors.Newf("failed to get relative path for %s", path)
+		}
+
 		if err := tw.WriteHeader(&tar.Header{
-			Name:    path,
+			Name:    relativePath,
 			Mode:    int64(info.Mode()),
 			ModTime: info.ModTime(),
 			Size:    info.Size(),
