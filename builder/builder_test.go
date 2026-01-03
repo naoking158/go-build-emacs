@@ -187,6 +187,59 @@ func createTestFiles(workDir string) (string, error) {
 	return testFilePath, nil
 }
 
+func verifyTestFiles(workDir string) (bool, error) {
+	expectedFiles := []struct {
+		relativePath string
+		content      string
+	}{
+		{"dir/AAA/aaa.txt", "aaa"},
+		{"dir/AAA/BBB/bbb.txt", "bbb"},
+		{"dir/CCC/ccc.txt", "ccc"},
+	}
+
+	for _, ef := range expectedFiles {
+		filePath := path.Join(workDir, ef.relativePath)
+		if _, err := os.Stat(filePath); err != nil {
+			return false, errors.Wrap(err, "file does not exist")
+		}
+
+		if err := func() error {
+			f, err := os.Open(filePath)
+			if err != nil {
+				return errors.Wrapf(err, "failed to open file %s", filePath)
+			}
+			defer func() { _ = f.Close() }()
+
+			contentByte, err := io.ReadAll(f)
+			if err != nil {
+				return errors.Wrapf(err, "failed to read file %s", filePath)
+			}
+
+			if ef.content != string(contentByte) {
+				return errors.Newf("file content mismatch for %s: expected %s, got %s", filePath, ef.content, string(contentByte))
+			}
+
+			return nil
+		}(); err != nil {
+			return false, errors.WithStack(err)
+		}
+	}
+
+	return true, nil
+}
+
+func TestCreateTestFiles(t *testing.T) {
+	is := assert.New(t)
+
+	workDir := t.TempDir()
+	_, err := createTestFiles(workDir)
+	is.NoError(err)
+
+	ok, err := verifyTestFiles(workDir)
+	is.NoError(err)
+	is.True(ok)
+}
+
 func helperToPrepareTarball(workDir string) (string, error) {
 	testFilePath, err := createTestFiles(workDir)
 	if err != nil {
