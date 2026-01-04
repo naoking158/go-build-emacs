@@ -4,11 +4,13 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"github.com/cockroachdb/errors"
 )
@@ -20,6 +22,15 @@ const (
 	V30 MajorVersion = "30"
 	V29 MajorVersion = "29"
 )
+
+func (v MajorVersion) EmacsMirrorURL() string {
+	versionName := fmt.Sprintf("emacs-%s", v)
+	if v == V31 {
+		versionName = "master"
+	}
+
+	return fmt.Sprintf("https://github.com/emacs-mirror/emacs/tarball/%s", versionName)
+}
 
 // TODO: fill in actual patch URLs
 var majorVersionToPatchURLs = map[MajorVersion][]string{
@@ -73,36 +84,35 @@ func (b Builder) Run(ctx context.Context) error {
 	return nil
 }
 
+func (b Builder) DownloadEmacsTarball(ctx context.Context) (string, error) {
+	tarballDir := path.Join(b.cfg.WorkDir(), "tarball")
+	fileName := fmt.Sprintf("%s-%s.tar.gz", b.cfg.majorVersion, time.Now().Format("20060102"))
+	tarballPath := path.Join(tarballDir, fileName)
+
+	url := b.cfg.majorVersion.EmacsMirrorURL()
+	_, err := DownloadFile(ctx, url, tarballPath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to download emacs tarball from %s", url)
+	}
+
+	return tarballPath, nil
+}
+
 func (b Builder) DownloadPatches(ctx context.Context) (string, error) {
 	patchDir := path.Join(b.cfg.WorkDir(), "patches")
 	for _, url := range b.patchURLs {
-		_, _ = DownloadFile(ctx, url, patchDir)
+		fileName := path.Base(url)
+		filePath := path.Join(patchDir, fileName)
+		_, _ = DownloadFile(ctx, url, filePath)
 	}
 
 	return patchDir, nil
 }
 
-func DownloadFile(ctx context.Context, fromURL string, to string) (filePath string, err error) {
-	fileName := path.Base(fromURL)
-	destPath := path.Join(to, fileName)
-	if err := os.MkdirAll(to, os.ModePerm); err != nil {
-		return "", errors.Wrapf(err, "failed to create directory %s", to)
+func DownloadFile(ctx context.Context, fromURL string, filePath string) (string, error) {
+	if _, err := os.Stat(filePath); !errors.Is(err, os.ErrNotExist) {
+		return filePath, nil
 	}
-
-	if _, err := os.Stat(destPath); !errors.Is(err, os.ErrNotExist) {
-		return destPath, nil
-	}
-
-	out, err := os.Create(destPath)
-	if err != nil {
-		return "", errors.Wrapf(err, "failed to create file %s", to)
-	}
-	defer func() {
-		_ = out.Close()
-		if err != nil {
-			_ = os.Remove(destPath)
-		}
-	}()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fromURL, nil)
 	if err != nil {
@@ -119,11 +129,26 @@ func DownloadFile(ctx context.Context, fromURL string, to string) (filePath stri
 		return "", errors.Newf("failed to download file from %s: status code %d", fromURL, resp.StatusCode)
 	}
 
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		return "", errors.Wrapf(err, "failed to write to file %s", destPath)
+	if err := os.MkdirAll(path.Dir(filePath), os.ModePerm); err != nil {
+		return "", errors.Wrapf(err, "failed to create directory %s", path.Dir(filePath))
 	}
 
-	return destPath, nil
+	out, err := os.Create(filePath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create file %s", filePath)
+	}
+	defer func() {
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(filePath)
+		}
+	}()
+
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		return "", errors.Wrapf(err, "failed to write to file %s", filePath)
+	}
+
+	return filePath, nil
 }
 
 func ExtractTarball(ctx context.Context, tarballPath string, to string) (string, error) {
