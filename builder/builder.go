@@ -3,6 +3,7 @@ package builder
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -61,20 +62,27 @@ func NewBuilder(cfg Config) Builder {
 	}
 }
 
-func (b Builder) DownloadPatches() (string, error) {
+func (b Builder) Run(ctx context.Context) error {
+	// download tarball
+	// extract tarball
+	// download patches
+	// apply patches
+	// autogen
+	// configure
+	// build
+	return nil
+}
+
+func (b Builder) DownloadPatches(ctx context.Context) (string, error) {
 	patchDir := path.Join(b.cfg.WorkDir(), "patches")
 	for _, url := range b.patchURLs {
-		_, _ = DownloadFile(url, patchDir)
+		_, _ = DownloadFile(ctx, url, patchDir)
 	}
 
 	return patchDir, nil
 }
 
-func (b Builder) Run() error {
-	return nil
-}
-
-func DownloadFile(fromURL string, to string) (filePath string, err error) {
+func DownloadFile(ctx context.Context, fromURL string, to string) (filePath string, err error) {
 	fileName := path.Base(fromURL)
 	destPath := path.Join(to, fileName)
 	if err := os.MkdirAll(to, os.ModePerm); err != nil {
@@ -90,13 +98,18 @@ func DownloadFile(fromURL string, to string) (filePath string, err error) {
 		return "", errors.Wrapf(err, "failed to create file %s", to)
 	}
 	defer func() {
-		innerError := out.Close()
-		if innerError != nil {
-			err = innerError
+		_ = out.Close()
+		if err != nil {
+			_ = os.Remove(destPath)
 		}
 	}()
 
-	resp, err := http.Get(fromURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fromURL, nil)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to create request for %s", fromURL)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", errors.Wrapf(err, "failed to download patch from %s", fromURL)
 	}
@@ -113,7 +126,7 @@ func DownloadFile(fromURL string, to string) (filePath string, err error) {
 	return destPath, nil
 }
 
-func ExtractTarball(tarballPath string, to string) (string, error) {
+func ExtractTarball(ctx context.Context, tarballPath string, to string) (string, error) {
 	f, err := os.Open(tarballPath)
 	if err != nil {
 		return "", errors.Wrapf(err, "failed to open tarball %s", tarballPath)
@@ -128,6 +141,12 @@ func ExtractTarball(tarballPath string, to string) (string, error) {
 
 	tarReader := tar.NewReader(gzipReader)
 	for {
+		select {
+		case <-ctx.Done():
+			return "", errors.WithStack(ctx.Err())
+		default:
+		}
+
 		header, err := tarReader.Next()
 		if err == io.EOF {
 			break

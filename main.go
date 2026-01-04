@@ -1,10 +1,19 @@
 package main
 
-import "naoking158/go-build-emacs/builder"
+import (
+	"context"
+	"naoking158/go-build-emacs/builder"
+	"os/signal"
+	"syscall"
+)
 
 func main() {
 	cfg := builder.Config{}
 
 	builder := builder.NewBuilder(cfg)
-	_ = builder.Run()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	_ = builder.Run(ctx)
 }

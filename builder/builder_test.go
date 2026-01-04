@@ -44,7 +44,7 @@ func TestBuilder_DownloadFile(t *testing.T) {
 	t.Run("valid url", func(t *testing.T) {
 		fileURL, err := url.JoinPath(ts.URL, "test")
 		is.NoError(err)
-		destPath, err := builder.DownloadFile(fileURL, workDir)
+		destPath, err := builder.DownloadFile(t.Context(), fileURL, workDir)
 		is.NoError(err)
 
 		filePath := path.Join(workDir, "test")
@@ -59,7 +59,7 @@ func TestBuilder_DownloadFile(t *testing.T) {
 		fileURL, err := url.JoinPath(ts.URL, "not-found")
 		is.NoError(err)
 
-		_, err = builder.DownloadFile(fileURL, workDir)
+		_, err = builder.DownloadFile(t.Context(), fileURL, workDir)
 		is.Contains(err.Error(), "404")
 	})
 
@@ -80,7 +80,7 @@ func TestBuilder_DownloadFile(t *testing.T) {
 		fileURL, err := url.JoinPath(ts.URL, fileName)
 		is.NoError(err)
 
-		destPath, err := builder.DownloadFile(fileURL, workDir)
+		destPath, err := builder.DownloadFile(t.Context(), fileURL, workDir)
 		is.NoError(err)
 		is.Equal(filePath, destPath)
 
@@ -98,7 +98,7 @@ func TestBuilder_DownloadPatches(t *testing.T) {
 	cfg := builder.NewConfig(rootDir, version)
 	builder := builder.NewBuilder(cfg)
 
-	patchDir, err := builder.DownloadPatches()
+	patchDir, err := builder.DownloadPatches(t.Context())
 	is.NoError(err)
 
 	expected := path.Join(rootDir, string(version), "patches")
@@ -113,7 +113,7 @@ func TestBuilder_ExtractTarball(t *testing.T) {
 	is.NoError(err)
 
 	targetPath := path.Join(workDir, "extracted")
-	to, err := builder.ExtractTarball(tarballPath, targetPath)
+	to, err := builder.ExtractTarball(t.Context(), tarballPath, targetPath)
 	is.NoError(err)
 	is.Equal(targetPath, to)
 
