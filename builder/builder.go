@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -29,12 +31,13 @@ func (v MajorVersion) EmacsMirrorURL() string {
 		versionName = "master"
 	}
 
+	// TODO: check head commit hash
 	return fmt.Sprintf("https://github.com/emacs-mirror/emacs/tarball/%s", versionName)
 }
 
 // TODO: fill in actual patch URLs
 var majorVersionToPatchURLs = map[MajorVersion][]string{
-	V31: {
+	V31: { // We use emacs-30 patches because emacs-31 patches are fallback to emacs-30 patches
 		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/round-undecorated-frame.patch",
 		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/system-appearance.patch",
 	},
@@ -74,10 +77,26 @@ func NewBuilder(cfg Config) Builder {
 }
 
 func (b Builder) Run(ctx context.Context) error {
-	// download tarball
-	// extract tarball
-	// download patches
-	// apply patches
+	tarballPath, err := b.DownloadEmacsTarball(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to download emacs tarball")
+	}
+
+	workDir := path.Join(b.cfg.WorkDir(), "source")
+	sourceDir, err := ExtractTarball(ctx, tarballPath, workDir)
+	if err != nil {
+		return errors.Wrap(err, "failed to extract emacs tarball")
+	}
+
+	patchDir, err := b.DownloadPatches(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to download patches")
+	}
+
+	if err := b.ApplyPatches(ctx, sourceDir, patchDir); err != nil {
+		return errors.Wrap(err, "failed to apply patches")
+	}
+
 	// autogen
 	// configure
 	// build
@@ -107,6 +126,30 @@ func (b Builder) DownloadPatches(ctx context.Context) (string, error) {
 	}
 
 	return patchDir, nil
+}
+
+func (b Builder) ApplyPatches(ctx context.Context, sourceDir, patchDir string) error {
+	entries, err := os.ReadDir(patchDir)
+	if err != nil {
+		return errors.Wrapf(err, "failed to read patch directory %s", patchDir)
+	}
+
+	for _, entry := range entries {
+		if path.Ext(entry.Name()) != ".patch" {
+			continue
+		}
+
+		patchPath := path.Join(patchDir, entry.Name())
+		cmd := exec.CommandContext(ctx, "patch", "-p1", "-f", "-i", patchPath)
+		cmd.Dir = sourceDir
+		cmd.Stderr = os.Stderr
+		cmd.Stdout = os.Stdout
+		if err := cmd.Run(); err != nil {
+			return errors.Wrapf(err, "failed to apply patch %s", patchPath)
+		}
+	}
+
+	return nil
 }
 
 func DownloadFile(ctx context.Context, fromURL string, filePath string) (string, error) {
@@ -151,6 +194,8 @@ func DownloadFile(ctx context.Context, fromURL string, filePath string) (string,
 	return filePath, nil
 }
 
+// ExtractTarball extracts a tar.gz file to the specified directory.
+// It returns the path to the root directory of the extracted contents.
 func ExtractTarball(ctx context.Context, tarballPath string, to string) (string, error) {
 	f, err := os.Open(tarballPath)
 	if err != nil {
@@ -165,6 +210,8 @@ func ExtractTarball(ctx context.Context, tarballPath string, to string) (string,
 	defer func() { _ = gzipReader.Close() }()
 
 	tarReader := tar.NewReader(gzipReader)
+	var rootDir string
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -188,6 +235,12 @@ func ExtractTarball(ctx context.Context, tarballPath string, to string) (string,
 
 		switch header.Typeflag {
 		case tar.TypeDir:
+			if rootDir == "" {
+				rootDir = strings.TrimSuffix(header.Name, "/")
+				if idx := strings.Index(rootDir, "/"); idx != -1 {
+					rootDir = rootDir[:idx]
+				}
+			}
 			if err := os.MkdirAll(path, info.Mode()); err != nil {
 				return "", errors.Wrapf(err, "failed to create directory %s", path)
 			}
@@ -212,5 +265,5 @@ func ExtractTarball(ctx context.Context, tarballPath string, to string) (string,
 		}
 	}
 
-	return to, nil
+	return path.Join(to, rootDir), nil
 }

@@ -98,9 +98,11 @@ func TestBuilder_ExtractTarball(t *testing.T) {
 	is.NoError(err)
 
 	targetPath := path.Join(workDir, "extracted")
-	to, err := builder.ExtractTarball(t.Context(), tarballPath, targetPath)
+	extractedFilePath, err := builder.ExtractTarball(t.Context(), tarballPath, targetPath)
 	is.NoError(err)
-	is.Equal(targetPath, to)
+
+	expected := path.Join(targetPath, "dir")
+	is.Equal(expected, extractedFilePath)
 
 	// Verify extracted files
 	ok, err := verifyTestFiles(targetPath)
@@ -257,13 +259,26 @@ func helperToPrepareTarball(workDir string) (string, error) {
 			return errors.Wrapf(err, "failed to access path %s", path)
 		}
 
-		if info.IsDir() {
-			return nil
-		}
-
 		relativePath, ok := strings.CutPrefix(path, workDir)
 		if !ok {
 			return errors.Newf("failed to get relative path for %s", path)
+		}
+
+		relativePath = strings.TrimPrefix(relativePath, "/")
+		if relativePath == "" {
+			return nil
+		}
+
+		if info.IsDir() {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:     relativePath + "/",
+				Mode:     int64(info.Mode()),
+				ModTime:  info.ModTime(),
+				Typeflag: tar.TypeDir,
+			}); err != nil {
+				return errors.Wrapf(err, "failed to write header for directory %s", path)
+			}
+			return nil
 		}
 
 		if err := tw.WriteHeader(&tar.Header{

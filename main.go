@@ -8,7 +8,7 @@ import (
 )
 
 func main() {
-	cfg := builder.Config{}
+	cfg := builder.NewConfig("./workdir", builder.V31)
 
 	builder := builder.NewBuilder(cfg)
 
