@@ -107,11 +107,13 @@ func NewBuilder(cfg Config) Builder {
 }
 
 func (b Builder) Run(ctx context.Context) error {
+	fmt.Println("[1/7] Downloading Emacs tarball...")
 	tarballPath, err := b.DownloadEmacsTarball(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to download emacs tarball")
 	}
 
+	fmt.Println("[2/7] Extracting tarball...")
 	workDir := path.Join(b.cfg.WorkDir(), "source")
 	sourceDir, err := ExtractTarball(ctx, tarballPath, workDir)
 	if err != nil {
@@ -123,24 +125,33 @@ func (b Builder) Run(ctx context.Context) error {
 	// 	return errors.Wrap(err, "failed to run make extraclean")
 	// }
 
+	fmt.Println("[3/7] Downloading patches...")
 	patchDir, err := b.DownloadPatches(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to download patches")
 	}
 
+	fmt.Println("[4/7] Applying patches...")
 	if err := b.ApplyPatches(ctx, sourceDir, patchDir); err != nil {
 		return errors.Wrap(err, "failed to apply patches")
 	}
 
+	fmt.Println("[5/7] Running autogen.sh...")
 	if err := b.runAutogen(ctx, sourceDir); err != nil {
 		return errors.Wrap(err, "failed to run autogen.sh")
 	}
+
+	fmt.Println("[6/7] Running configure...")
 	if err := b.runConfigure(ctx, sourceDir); err != nil {
 		return errors.Wrap(err, "failed to run configure")
 	}
+
+	fmt.Println("[7/7] Building Emacs (this may take a while)...")
 	if err := b.runMakeBootstrap(ctx, sourceDir); err != nil {
 		return errors.Wrap(err, "failed to run make bootstrap")
 	}
+
+	fmt.Println("Installing...")
 	if err := b.runMakeInstall(ctx, sourceDir); err != nil {
 		return errors.Wrap(err, "failed to run make install")
 	}
@@ -405,7 +416,7 @@ func ExtractTarball(ctx context.Context, tarballPath string, to string) (string,
 				return "", errors.Wrapf(err, "failed to create directory for file %s", path)
 			}
 			if err := func() error {
-				out, err := os.Create(path)
+				out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
 				if err != nil {
 					return errors.Wrapf(err, "failed to create file %s", path)
 				}

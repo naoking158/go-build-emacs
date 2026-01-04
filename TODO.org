@@ -1,0 +1,20 @@
+- [ ] download tarball
+  - [ ] emacs path
+- [X] extract tarball
+  - [X] compress helper
+  - [X] Extract func
+- [X] download patch
+  - [X] download file: 指定した workDir 内の patches に patch ファイルがダウンロードされる
+  - [X] 末尾スラッシュの有無をテスト
+  - [X] 同名のファイルが存在すればダウンロードしない
+  - [X] check status code
+- [ ] apply patch
+- [ ] homebrew があるときに LIBRARY_PATH と CPATH を設定する
+- [X] context cancel
+- [ ] patch urls
+- [ ] cli command
+- [ ] configure
+- [ ] autogen
+- [ ] build
+- [ ] check commit hash
+- [ ] fix install: cannot create directory ‘/usr/local/share’: Permission denied
