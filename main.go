@@ -8,7 +8,11 @@ import (
 )
 
 func main() {
-	cfg := builder.NewConfig("./workdir", builder.V31)
+	// TODO: Make these configurable via flags
+	cfg, err := builder.NewConfig("~/.cache/build-emacs", builder.V31, 10)
+	if err != nil {
+		panic(err)
+	}
 
 	builder := builder.NewBuilder(cfg)
 

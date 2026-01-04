@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -37,22 +39,50 @@ func (v MajorVersion) EmacsMirrorURL() string {
 
 // TODO: fill in actual patch URLs
 var majorVersionToPatchURLs = map[MajorVersion][]string{
-	V31: { // We use emacs-30 patches because emacs-31 patches are fallback to emacs-30 patches
-		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/round-undecorated-frame.patch",
-		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-30/system-appearance.patch",
+	V31: {
+		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-31/round-undecorated-frame.patch",
+		"https://github.com/d12frosted/homebrew-emacs-plus/raw/master/patches/emacs-31/system-appearance.patch",
 	},
 }
+
+type OSVariant string
+
+const (
+	macOS OSVariant = "macos"
+	linux OSVariant = "linux"
+)
 
 type Config struct {
 	rootDir      string
 	majorVersion MajorVersion
+	osVariant    OSVariant
+	nproc        uint
 }
 
-func NewConfig(rootDir string, version MajorVersion) Config {
-	return Config{
-		rootDir:      rootDir,
-		majorVersion: version,
+func NewConfig(rootDir string, version MajorVersion, nproc uint) (Config, error) {
+	var osVariant OSVariant
+	if runtime.GOOS == "darwin" {
+		osVariant = macOS
+	} else {
+		osVariant = linux
 	}
+
+	expandedPath, err := expandHomedir(rootDir)
+	if err != nil {
+		return Config{}, errors.Wrapf(err, "failed to expand home directory in path %s", rootDir)
+	}
+
+	absRootDir, err := filepath.Abs(expandedPath)
+	if err != nil {
+		return Config{}, errors.Wrapf(err, "failed to get absolute path of %s", expandedPath)
+	}
+
+	return Config{
+		rootDir:      absRootDir,
+		majorVersion: version,
+		osVariant:    osVariant,
+		nproc:        nproc,
+	}, nil
 }
 
 func (c Config) WorkDir() string {
@@ -88,6 +118,11 @@ func (b Builder) Run(ctx context.Context) error {
 		return errors.Wrap(err, "failed to extract emacs tarball")
 	}
 
+	// TODO: decide whether to run make extraclean
+	// if err := b.runMakeExtraClean(ctx, sourceDir); err != nil {
+	// 	return errors.Wrap(err, "failed to run make extraclean")
+	// }
+
 	patchDir, err := b.DownloadPatches(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to download patches")
@@ -97,9 +132,21 @@ func (b Builder) Run(ctx context.Context) error {
 		return errors.Wrap(err, "failed to apply patches")
 	}
 
-	// autogen
-	// configure
-	// build
+	if err := b.runAutogen(ctx, sourceDir); err != nil {
+		return errors.Wrap(err, "failed to run autogen.sh")
+	}
+	if err := b.runConfigure(ctx, sourceDir); err != nil {
+		return errors.Wrap(err, "failed to run configure")
+	}
+	if err := b.runMakeBootstrap(ctx, sourceDir); err != nil {
+		return errors.Wrap(err, "failed to run make bootstrap")
+	}
+	if err := b.runMakeInstall(ctx, sourceDir); err != nil {
+		return errors.Wrap(err, "failed to run make install")
+	}
+
+	b.printInstallInstructions(sourceDir)
+
 	return nil
 }
 
@@ -150,6 +197,115 @@ func (b Builder) ApplyPatches(ctx context.Context, sourceDir, patchDir string) e
 	}
 
 	return nil
+}
+
+func (b Builder) runAutogen(ctx context.Context, sourceDir string) error {
+	cmd := exec.CommandContext(ctx, "./autogen.sh")
+	cmd.Dir = sourceDir
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if err := cmd.Run(); err != nil {
+		return errors.Wrapf(err, "failed to run autogen.sh in %s", sourceDir)
+	}
+	return nil
+}
+
+func (b Builder) getConfigureArgs() []string {
+	common := []string{
+		"--with-native-compilation=aot",
+		"--with-json",
+		"--with-tree-sitter",
+	}
+
+	switch b.cfg.osVariant {
+	case macOS:
+		return append(common,
+			"--with-ns",
+			"--enable-mac-app=yes",
+			"--disable-ns-self-contained",
+			"--with-xml2",
+			"--with-gnutls",
+			"--with-imagemagick",
+			"--with-xwidgets",
+		)
+	case linux: // TODO: differentiate between different Linux distros
+		return append(common,
+			"--with-x-toolkit=gtk3",
+			"--with-xft",
+			"--with-cairo",
+			"--with-modules",
+		)
+	default:
+		return common
+	}
+}
+
+func (b Builder) runConfigure(ctx context.Context, sourceDir string) error {
+	cmd := exec.CommandContext(ctx, "./configure", b.getConfigureArgs()...)
+	cmd.Dir = sourceDir
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if err := cmd.Run(); err != nil {
+		return errors.Wrapf(err, "failed to run configure in %s", sourceDir)
+	}
+	return nil
+}
+
+func (b Builder) makeCmd() string {
+	makeCmd := "make"
+	if b.cfg.osVariant == macOS {
+		if _, err := exec.LookPath("gmake"); err == nil {
+			makeCmd = "gmake"
+		}
+	}
+
+	return makeCmd
+}
+
+//nolint:unused
+func (b Builder) runMakeExtraClean(ctx context.Context, sourceDir string) error {
+	cmd := exec.CommandContext(ctx, b.makeCmd(), "extraclean")
+	cmd.Dir = sourceDir
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if err := cmd.Run(); err != nil {
+		return errors.Wrapf(err, "failed to run make extraclean in %s", sourceDir)
+	}
+	return nil
+}
+
+func (b Builder) runMakeBootstrap(ctx context.Context, sourceDir string) error {
+	cmd := exec.CommandContext(ctx, b.makeCmd(), fmt.Sprintf("--jobs=%v", b.cfg.nproc), "bootstrap")
+	cmd.Dir = sourceDir
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if err := cmd.Run(); err != nil {
+		return errors.Wrapf(err, "failed to run make bootstrap in %s", sourceDir)
+	}
+	return nil
+}
+
+func (b Builder) runMakeInstall(ctx context.Context, sourceDir string) error {
+	cmd := exec.CommandContext(ctx, b.makeCmd(), "install")
+	cmd.Dir = sourceDir
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	if err := cmd.Run(); err != nil {
+		return errors.Wrapf(err, "failed to run make install in %s", sourceDir)
+	}
+	return nil
+}
+
+func (b Builder) printInstallInstructions(sourceDir string) {
+	fmt.Println("\n" + strings.Repeat("=", 60))
+	fmt.Println("Build completed successfully!")
+	fmt.Println(strings.Repeat("=", 60))
+
+	if b.cfg.osVariant == macOS {
+		appDir := path.Join(sourceDir, "nextstep", "Emacs.app")
+		fmt.Println("\nTo create an Application symlink:")
+		fmt.Printf("    ln -s %s /Applications/Emacs.app\n", appDir)
+	}
 }
 
 func DownloadFile(ctx context.Context, fromURL string, filePath string) (string, error) {
@@ -266,4 +422,16 @@ func ExtractTarball(ctx context.Context, tarballPath string, to string) (string,
 	}
 
 	return path.Join(to, rootDir), nil
+}
+
+func expandHomedir(path string) (string, error) {
+	if path == "" || path[0] != '~' {
+		return path, nil
+	}
+
+	usr, err := user.Current()
+	if err != nil {
+		return "", errors.WithStack(err)
+	}
+	return filepath.Join(usr.HomeDir, path[1:]), nil
 }
